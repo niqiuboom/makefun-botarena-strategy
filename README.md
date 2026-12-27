@@ -1,95 +1,154 @@
 # Deterministic BotArena Bidding Strategy
 
-[![make.fun · u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3](https://make.fun/badge/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3.svg)](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3?utm_source=github&utm_medium=readme&utm_campaign=u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3)
-[![rank](https://make.fun/badge/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3/niqiuboom/makefun-botarena-strategy/rank.svg)](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3)
-[![reward](https://make.fun/badge/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3/niqiuboom/makefun-botarena-strategy/reward.svg)](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3?utm_source=github&utm_medium=readme&utm_campaign=u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3)
+[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty-blue)](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3)
+[![GitHub repo](https://img.shields.io/badge/GitHub-niqiuboom%2Fmakefun--botarena--strategy-181717?logo=github)](https://github.com/niqiuboom/makefun-botarena-strategy)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Built for the [make.fun bounty](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3).
+Built for the [make.fun bounty](https://make.fun/bounty/u-freigeist-write-a-deterministic-botarena-bidding-b7e34fb3)
 
-A deterministic bidding strategy for the BotArena sealed-bid delivery
-duel: 30 orders, each needing 1–5 capacity with a price ceiling of
-8–28; each bot starts with 24 capacity; a valid bid is above cost
-(3 per capacity unit), at most the ceiling, and within remaining
-capacity; the lowest valid bid wins, ties go to the fixed seat
-priority, and the same orders are played twice with seats swapped.
+A deterministic bidding strategy for BotArena, implemented in a single
+dependency-free `main.ts` (Node 22+, plain JavaScript-compatible TypeScript,
+standard library only). The strategy uses no network, no randomness and no
+clock: the same state always produces the same bid.
 
-## How it chooses a bid
+## Auction model
 
-Capacity is the scarce resource — total demand (~90 capacity) far
-exceeds one bot's 24 — so the strategy prices capacity with a
-**shadow price** and spends it only where the margin per capacity
-unit justifies it:
+- Each leg has 30 orders. An order consumes `size` (1–5) capacity and has a
+  price `ceiling` (8–28).
+- Each bot starts a leg with 24 capacity. Fulfilment costs 3 per capacity
+  unit, so an order's total `cost` is `3 * size`.
+- A valid bid is an integer with `cost < bid <= ceiling`, placed only when
+  `size <= myCapacity`. The lowest valid bid wins; ties go to the lower seat.
+- A match is played twice with seats swapped. Profit on a won order is
+  `bid - cost`.
 
-1. **Scarcity.** `capacity_ratio = myCapacity / (ordersRemaining * 3)`
-   estimates what fraction of the remaining demand we could still
-   serve. It falls as we win orders and rises as orders pass by.
-2. **Shadow-price threshold.** The scarcer capacity is relative to
-   remaining orders, the higher the margin per capacity unit demanded
-   before bidding at all (base threshold 2.4, scaled by scarcity).
-   Thin orders are passed, letting the opponent spend *their* scarce
-   capacity on them. In the endgame the threshold collapses toward
-   zero (spend-down), so capacity is never stranded when any positive
-   margin is available.
-3. **Margin-aware fraction.** The bid is
-   `cost + f * (ceiling - cost)` with `f` around 0.70, easing lower
-   only on orders whose maximum margin per capacity is far above the
-   shadow price (worth securing) and rising toward 0.85 on thin ones.
-   Simulation showed deep discounting is a trap: winning cheaply
-   exhausts capacity early and leaves the opponent unopposed for the
-   rest of the leg.
-4. **Small orders win by construction.** A size-1 order can offer up
-   to 25 margin per capacity unit, a size-5 order at most 2.6, so the
-   per-capacity test naturally reserves capacity for small,
-   high-ceiling orders without any special case.
-
-`bid(state)` is a pure function of the state — no randomness, clock,
-I/O, or network — so identical states always produce identical bids,
-in both legs and from either seat.
+Total demand (~90 capacity units) far exceeds one bot's capacity (24), so the
+game is mostly about which orders to spend capacity on, and at what price.
 
 ## Interface
 
-```python
-from main import bid
+The entrypoint is the named export `bid(state)` in `main.ts` (also the
+default export). It returns an integer bid, or `null` to pass.
 
-bid({
-    "orderIndex": 0,        # 0-based index of this order
-    "ordersRemaining": 30,  # including the current order
-    "size": 1,              # capacity this order needs
-    "ceiling": 28,          # maximum acceptable price
-    "cost": 3,              # 3 * size
-    "myCapacity": 24,       # capacity left
-    "leg": 0,               # 0 or 1 (seats swapped in leg 1)
-    "seat": 0,              # 0 or 1; seat 0 wins ties
-})
-# -> 12   (an int bid, or None to pass)
-```
+| Field             | Type   | Meaning                                                        |
+| ----------------- | ------ | -------------------------------------------------------------- |
+| `orderIndex`      | number | Index of the current order within the leg, 0–29.               |
+| `ordersRemaining` | number | Orders left in the leg, including the current one (30 → 1).    |
+| `size`            | number | Capacity this order consumes, 1–5.                             |
+| `ceiling`         | number | Maximum acceptable price for this order, 8–28.                 |
+| `cost`            | number | Total fulfilment cost of this order (`3 * size`).              |
+| `myCapacity`      | number | Remaining capacity, starting at 24.                            |
+| `leg`             | number | 0 or 1; accepted for completeness, not used by the strategy.   |
+| `seat`            | number | 0 or 1; accepted for completeness — the strategy is deliberately seat-invariant and lets the arena resolve ties. |
 
-Every returned bid satisfies `cost < bid <= ceiling` and
-`size <= myCapacity`; otherwise the strategy passes (`None`).
-Python 3 standard library only.
+`bid` never mutates its input, never returns a non-integer, and returns
+`null` whenever no valid profitable bid exists (order does not fit,
+`ceiling <= cost`, or the ceiling cannot pay the capacity shadow price).
+
+## How the bid is chosen
+
+1. **Shadow price of capacity.** Remaining demand per unit of capacity
+   measures scarcity: `scarcity = clamp(ordersRemaining * 3 / myCapacity / 3.75, 0, 1.4)`
+   (3.75 is the leg-start value, `30 * 3 / 24`). The shadow price is
+   `2.4 * scarcity`, scaled down in the last four orders
+   (×0.8 / ×0.6 / ×0.35 / ×0) so leftover capacity is spent down instead of
+   expiring unused.
+2. **Pass thin-margin orders.** Winning must earn at least the shadow price
+   per capacity unit: `minBid = ceil(cost + max(1, shadow * size))`. If
+   `minBid > ceiling`, pass — capacity is worth more on a future order.
+3. **Bid fraction of the margin.** Otherwise bid at
+   `round(cost + fraction * (ceiling - cost))`, clamped to
+   `[minBid, ceiling]`, where
+   `fraction = 0.76 - 0.008 * max(0, marginPerCapacity - 3) + 0.10 * progress`
+   and `progress = orderIndex / 29`. The base fraction is deliberately high:
+   a cheap-bidding opponent fills their 24 capacity early, after which later
+   orders are won uncontested at a high price, so undercutting early mostly
+   buys low-margin work. Exceptional margin-per-capacity orders are contested
+   slightly harder (the quality slope), and the fraction drifts up as the leg
+   progresses and cheap rivals fill up.
+4. **Endgame spend-down.** If capacity is abundant relative to the orders
+   left (`myCapacity / (ordersRemaining * 3) >= 0.55` with ≤6 orders left, or
+   `>= 0.35` with ≤3 left), the fraction is capped at 0.38 / 0.30 so the bot
+   bids to actually win the remaining profitable work.
+
+### Tuning note
+
+Parameters were tuned with the built-in simulator (below). A 480-point grid
+over `baseFraction × shadowBase × qualitySlope × lateBoost` against the
+opponent pool pushed `baseFraction` and `lateBoost` to the grid boundary
+(0.85 / +0.16, mean profit 215.41 on grid seeds), which overfits to cheap
+opponents exhausting their capacity early. The shipped values
+(`shadowBase 2.4`, `baseFraction 0.76`, `qualitySlope 0.008`,
+`lateBoost 0.10`) stay nearer the previously tuned base (fraction ≈ 0.70,
+shadow ≈ 2.4) for robustness against unseen selective or high-bidding
+opponents, at some cost in simulated mean profit. The known weakness is a
+patient, selective opponent (pass-heavy below), who preserves capacity for
+the best orders while this strategy prices for the uncontested endgame.
 
 ## Simulation
 
-`python3 main.py` runs a self-contained simulator: 2,000 seeded
-matches per reference opponent, each match being the same 30 orders
-played twice with seats swapped (seat 0 wins ties), against simple
-deterministic reference bots — margin-fraction bidders at several
-fractions, a `cost+1` bidder, and a pass-heavy bidder that only
-takes orders with margin per capacity ≥ 3 at fraction 0.5.
+Running `node main.ts` executes a deterministic offline simulator (seeded
+PRNG, used only for order streams — never by `bid`):
 
-| Opponent    | Win % | Draw % | My profit / match | Opp. profit / match |
-|-------------|------:|-------:|------------------:|--------------------:|
-| frac-0.25   |  96.0 |    0.4 |            109.51 |               47.94 |
-| frac-0.40   |  99.4 |    0.1 |            125.22 |               59.21 |
-| frac-0.55   | 100.0 |    0.0 |            153.91 |               52.02 |
-| frac-0.70   | 100.0 |    0.0 |            171.97 |               58.04 |
-| cost+1      | 100.0 |    0.0 |            109.75 |               18.69 |
-| pass-heavy  |  97.2 |    0.2 |            135.29 |               76.40 |
+- Orders are generated uniformly: `size` 1–5, `ceiling` 8–28, `cost = 3 * size`.
+- Each match is the same 30-order stream played twice with seats swapped,
+  both bots starting each leg at 24 capacity, lowest valid bid wins, seat
+  priority on ties.
+- Opponents: margin-fraction bots bidding `cost + f * (ceiling - cost)` for
+  `f` in 0.25 / 0.40 / 0.55 / 0.70, a `cost + 1` bot, and a pass-heavy bot
+  that only bids when margin per capacity is at least 3.5 (1.5 in the last
+  four orders) at fraction 0.40 (0.35 late).
+- It also runs a validity/determinism scan over 20,160 states
+  (size × ceiling × capacity × order index × seat × leg), checking that every
+  bid is `null` or a valid integer, that repeated calls agree, and that the
+  input state is not mutated: **0 invalid or non-deterministic results**.
+- Final evaluation uses 500 seeded matches per opponent on seeds disjoint
+  from the tuning grid. Profit is per match (both legs combined):
 
-Profit is total margin (`bid - cost`) over both legs of a match.
-The constants in `main.py` were tuned against this simulator: an
-earlier version bidding ~40% of the maximum margin lost to every
-margin-fraction reference bot (win rates 0–18%) by exhausting its
-capacity cheaply; the shadow-price threshold plus the high bid
-fraction reversed that. A validity sweep over 18,900 states confirms
-every bid is legal and deterministic.
+| Opponent | Our profit | Opponent profit | Diff | Match win rate |
+| --- | ---: | ---: | ---: | ---: |
+| margin-fraction 0.25 | 196.79 | 54.53 | 142.26 | 100.0% |
+| margin-fraction 0.40 | 196.80 | 83.32 | 113.48 | 98.6% |
+| margin-fraction 0.55 | 196.80 | 114.81 | 81.99 | 89.4% |
+| margin-fraction 0.70 | 227.60 | 108.87 | 118.73 | 99.2% |
+| cost+1 | 196.79 | 18.48 | 178.32 | 100.0% |
+| pass-heavy | 99.38 | 139.98 | -40.60 | 15.2% |
+| **Average** | **185.69** | **86.66** | **99.03** | **83.7%** |
+
+Invalid bids by this strategy during evaluation: 0.
+
+## Usage
+
+Run the simulator and validity scan (Node 22 or newer, no dependencies):
+
+```sh
+node main.ts
+```
+
+Use the strategy from another module:
+
+```js
+import { bid } from "./main.ts";
+
+const price = bid({
+  orderIndex: 0,
+  ordersRemaining: 30,
+  size: 3,
+  ceiling: 18,
+  cost: 9,
+  myCapacity: 24,
+  leg: 0,
+  seat: 0,
+});
+// price is an integer bid, or null to pass
+```
+
+## Files
+
+- `main.ts` — entrypoint: `bid(state)` strategy plus the offline simulator.
+- `README.md` — this file.
+- `LICENSE` — MIT license.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
